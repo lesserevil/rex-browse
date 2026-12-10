@@ -1,0 +1,229 @@
+// RexBrowse: turns clicks on links in Rex terminals into terminal-browser
+// panes in the session the click came from.
+//
+// Rex opens a clicked link with the default browser. As that default, this
+// app receives the URL, works out which session the click came from — the
+// session Rex's app last showed, which it keeps current, including sessions
+// on other hosts — and opens terminal-browser in a split of that session.
+// Links clicked outside Rex go to the browser rexweb... to the browser this
+// app replaced.
+
+import AppKit
+
+let home = FileManager.default.homeDirectoryForCurrentUser.path
+let dir = home + "/.rex-browse"
+let logPath = dir + "/log"
+let tb = home + "/.local/bin/terminal-browser"
+
+func log(_ message: String) {
+  let line = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium) + " " + message + "\n"
+  if !FileManager.default.fileExists(atPath: logPath) {
+    FileManager.default.createFile(atPath: logPath, contents: nil)
+  }
+  if let handle = FileHandle(forWritingAtPath: logPath) {
+    defer { handle.closeFile() }
+    if let size = try? handle.seekToEndOfFile(), size > 1_000_000 { handle.truncateFile(atOffset: 0) }
+    handle.seekToEndOfFile()
+    handle.write(Data(line.utf8))
+  }
+}
+
+func findTool(_ name: String) -> String? {
+  for root in ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin"] {
+    let p = root + "/" + name
+    if FileManager.default.isExecutableFile(atPath: p) { return p }
+  }
+  return nil
+}
+
+func rex(_ args: [String], timeout: String? = nil) -> Data? {
+  guard let bin = findTool("rex") else { return nil }
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: bin)
+  var all = args
+  if let timeout { all = ["--timeout", timeout] + all }
+  process.arguments = all
+  let out = Pipe(), err = Pipe()
+  process.standardOutput = out
+  process.standardError = err
+  do { try process.run() } catch { log("rex failed: \(error)"); return nil }
+  let data = out.fileHandleForReading.readDataToEndOfFile()
+  let errorText = err.fileHandleForReading.readDataToEndOfFile()
+  process.waitUntilExit()
+  if process.terminationStatus != 0 {
+    let message = String(data: errorText, encoding: .utf8)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    log("rex \(args.prefix(3).joined(separator: " ")) failed (\(process.terminationStatus))\(message.isEmpty ? "" : ": " + message)")
+    return nil
+  }
+  return data
+}
+
+// The session the Rex app last showed, in its own id form — short for this
+// machine's server, full for sessions on other hosts.
+func focusedSession() -> String? {
+  let domain = "com.superlogical.rex" as CFString
+  CFPreferencesAppSynchronize(domain)
+  guard let data = CFPreferencesCopyAppValue("Workspace.lastFocusedSession" as CFString, domain) as? Data,
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+  return object["sessionID"] as? String
+}
+
+// The title of the frontmost Rex window, when macOS lets us read titles.
+func frontTitle() -> String? {
+  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  for window in list {
+    let owner = window[kCGWindowOwnerName as String] as? String ?? ""
+    guard (window[kCGWindowLayer as String] as? Int) == 0,
+          owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
+    if let name = window[kCGWindowName as String] as? String, !name.isEmpty {
+      var label = name
+      if let range = label.range(of: " - ", options: .backwards) { label = String(label[range.upperBound...]) }
+      return label
+    }
+  }
+  return nil
+}
+
+func sessionID(where match: ([String: Any]) -> Bool, host: String?) -> String? {
+  var args: [String] = []
+  if let host { args += ["-S", host, "--timeout", "4s"] }
+  args += ["ls", "--json"]
+  guard let data = rex(args),
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let sessions = object["sessions"] as? [[String: Any]] else { return nil }
+  for session in sessions where match(session) {
+    if let id = session["session_id"] as? String { return id }
+  }
+  return nil
+}
+
+func hostLabels() -> [String] {
+  guard let data = rex(["hosts", "--json"]),
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let hosts = object["hosts"] as? [[String: Any]] else { return [] }
+  return hosts.compactMap { ($0["host"] as? [String: Any])?["label"] as? String }.filter { !$0.isEmpty }
+}
+
+var resolutionCache: [String: (host: String?, session: String, at: Date)] = [:]
+var deadHosts: [String: Date] = [:]
+
+func idMatches(_ session: [String: Any], _ tails: [String]) -> Bool {
+  guard let id = (session["session_id"] as? String)?.lowercased() else { return false }
+  return tails.contains { id == $0 || id.hasSuffix($0) }
+}
+
+func resolve(_ url: URL) -> (host: String?, session: String)? {
+  let hint = focusedSession()
+  let label = frontTitle()
+  log("click \(url.absoluteString) hint \(hint ?? "none") label \(label ?? "none")")
+  let key = hint ?? label ?? ""
+  if !key.isEmpty, let cached = resolutionCache[key], Date().timeIntervalSince(cached.at) < 300 {
+    return (cached.host, cached.session)
+  }
+  let tails: [String]
+  if let hint, !hint.isEmpty {
+    let h = hint.lowercased()
+    tails = [h, h.count > 2 ? String(h.dropFirst(2)) : h].filter { !$0.isEmpty }
+  } else { tails = [] }
+
+  if !tails.isEmpty, let id = sessionID(where: { idMatches($0, tails) }, host: nil) {
+    resolutionCache[key] = (nil, id, Date())
+    return (nil, id)
+  }
+  if let label, !label.isEmpty, let id = sessionID(where: { ($0["label"] as? String) == label }, host: nil) {
+    resolutionCache[key] = (nil, id, Date())
+    return (nil, id)
+  }
+
+  let hosts = hostLabels().filter { !(deadHosts[$0].map { Date().timeIntervalSince($0) < 300 } ?? false) }
+  let group = DispatchGroup()
+  let lock = NSLock()
+  var found: (String, String)?
+  var dead: [String] = []
+  for host in hosts {
+    group.enter()
+    DispatchQueue.global().async {
+      defer { group.leave() }
+      var matched: String?
+      if !tails.isEmpty, let id = sessionID(where: { idMatches($0, tails) }, host: host) { matched = id }
+      if matched == nil, let label, !label.isEmpty,
+         let id = sessionID(where: { ($0["label"] as? String) == label }, host: host) { matched = id }
+      lock.lock()
+      if let m = matched { if found == nil { found = (host, m) } } else { dead.append(host) }
+      lock.unlock()
+    }
+  }
+  group.wait()
+  for h in dead { deadHosts[h] = Date() }
+  if let (host, id) = found {
+    resolutionCache[key] = (host, id, Date())
+    return (host, id)
+  }
+  return nil
+}
+
+// Open terminal-browser in a split of the session. On a host, the pane
+// helper path is that host's own home directory.
+func openInSession(host: String?, session: String, url: URL) -> Bool {
+  var head = host.map { ["-S", $0] } ?? []
+  head += ["split", "-s", session, "--split=right", "--label", "browser", "--shell=none", "--"]
+  let command: [String]
+  if host != nil {
+    command = ["sh", "-c", "exec \"$HOME/.local/bin/terminal-browser\" open \"$1\"", "sh", url.absoluteString]
+  } else {
+    command = [tb, "open", url.absoluteString]
+  }
+  return rex(head + command) != nil
+}
+
+func forward(_ url: URL) {
+  let previous = (try? String(contentsOfFile: dir + "/previous-browser", encoding: .utf8))?
+    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+  process.arguments = previous.isEmpty ? [url.absoluteString] : ["-b", previous, url.absoluteString]
+  try? process.run()
+  log("passed \(url.absoluteString) to \(previous.isEmpty ? "the system default" : previous)")
+}
+
+func handle(_ url: URL, fromRex: Bool) {
+  guard url.scheme == "http" || url.scheme == "https" else { forward(url); return }
+  guard fromRex, let tool = findTool("terminal-browser") else { forward(url); return }
+  _ = tool
+  guard let target = resolve(url) else {
+    log("couldn't tell which session the click came from; passing \(url.absoluteString) on")
+    forward(url)
+    return
+  }
+  log("opening \(url.absoluteString) in session \(target.session)\(target.host.map { " on host " + $0 } ?? "")")
+  if openInSession(host: target.host, session: target.session, url: url) { return }
+  log("opening the pane failed; passing \(url.absoluteString) on")
+  forward(url)
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURLEvent(_:reply:)),
+                                                 forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+  }
+
+  @objc func handleURLEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+    guard let raw = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: raw) else { return }
+    let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
+    let sender = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+    log("link from \(sender.isEmpty ? "pid \(pid)" : sender)")
+    handle(url, fromRex: sender.hasPrefix("com.superlogical.rex"))
+  }
+
+  func application(_ sender: NSApplication, open urls: [URL]) {
+    urls.forEach { handle($0, fromRex: false) }
+  }
+}
+
+let delegate = Delegate()
+let app = NSApplication.shared
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+log("RexBrowse started")
+app.run()
