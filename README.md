@@ -23,7 +23,26 @@ Xcode command line tools. The installer builds the helper app, makes it the
 default browser (saving the previous one), and deploys terminal-browser to
 every host in the background.
 
-`./uninstall.sh` restores the previous browser and removes everything.
+`./uninstall.sh` restores the previous browser and removes the local helper.
+
+## Native Windows Rex hosts (preview)
+
+From the Mac running RexBrowse, run `./deploy-windows.sh HOST` once for each
+Windows Rex host. The host needs Node.js 22+ on the Rex server's PATH and
+Google Chrome or Microsoft Edge installed. No WSL is used. Deployment copies
+`rex-browse-windows.cjs` to the Rex user's home directory and enables that Rex
+host label on the Mac. Re-run the command to update the Windows helper.
+
+HTTP(S) links open in a Rex split using a disposable headless Chromium profile
+on the Windows host, so Windows `localhost` URLs work as seen by that host.
+Click, scroll, type, or press Esc to close. This preview is not a Windows
+port of `terminal-browser`: it does not provide its tabs, persistent profile,
+or agent commands. If the pane can't start, RexBrowse opens the link in the
+Mac's previous browser instead.
+
+To disable a host, remove `~/.rex-browse/windows-hosts/HOST` on the Mac. To
+remove the remote helper, delete `rex-browse-windows.cjs` from the Rex user's
+Windows home directory.
 
 ## Logs
 

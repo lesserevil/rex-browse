@@ -13,7 +13,6 @@ import AppKit
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let dir = home + "/.rex-browse"
 let logPath = dir + "/log"
-let tb = home + "/.local/bin/terminal-browser"
 
 func log(_ message: String) {
   let line = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium) + " " + message + "\n"
@@ -22,7 +21,7 @@ func log(_ message: String) {
   }
   if let handle = FileHandle(forWritingAtPath: logPath) {
     defer { handle.closeFile() }
-    if let size = try? handle.seekToEndOfFile(), size > 1_000_000 { handle.truncateFile(atOffset: 0) }
+    if handle.seekToEndOfFile() > 1_000_000 { handle.truncateFile(atOffset: 0) }
     handle.seekToEndOfFile()
     handle.write(Data(line.utf8))
   }
@@ -163,16 +162,45 @@ func resolve(_ url: URL) -> (host: String?, session: String)? {
   return nil
 }
 
-// Open terminal-browser in a split of the session. On a host, the pane
-// helper path is that host's own home directory.
+func openWindows(host: String, session: String, url: URL) -> Bool {
+  let encodedURL = Data(url.absoluteString.utf8).base64EncodedString()
+  let script = """
+    $ErrorActionPreference = 'Stop'
+    $url = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('\(encodedURL)'))
+    $node = Get-Command node.exe
+    & $node.Source (Join-Path $env:USERPROFILE 'rex-browse-windows.cjs') $url
+    exit $LASTEXITCODE
+    """
+  guard let encodedScript = script.data(using: .utf16LittleEndian)?.base64EncodedString() else { return false }
+  let remote = ["-S", host]
+  guard let data = rex(remote + ["split", "-s", session, "--split=right", "--label", "browser",
+                                "--shell=none", "--json", "--", "powershell.exe", "-NoProfile",
+                                "-NonInteractive", "-EncodedCommand", encodedScript]),
+        let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let block = (result["block_ids"] as? [String])?.first else { return false }
+  let pane = ["-s", session, "-b", block]
+  let deadline = Date().addingTimeInterval(14)
+  while Date() < deadline {
+    guard let capture = rex(remote + ["capture", "--trim"] + pane, timeout: "2s") else { break }
+    if String(decoding: capture, as: UTF8.self).contains("RexBrowse ready | Esc: close") { return true }
+    Thread.sleep(forTimeInterval: 0.25)
+  }
+  _ = rex(remote + ["block", "close", "-s", session, block], timeout: "2s")
+  return false
+}
+
 func openInSession(host: String?, session: String, url: URL) -> Bool {
+  if let host, FileManager.default.fileExists(atPath: dir + "/windows-hosts/" + host) {
+    return openWindows(host: host, session: session, url: url)
+  }
   var head = host.map { ["-S", $0] } ?? []
   head += ["split", "-s", session, "--split=right", "--label", "browser", "--shell=none", "--"]
   let command: [String]
   if host != nil {
     command = ["sh", "-c", "exec \"$HOME/.local/bin/terminal-browser\" open \"$1\"", "sh", url.absoluteString]
   } else {
-    command = [tb, "open", url.absoluteString]
+    guard let tool = findTool("terminal-browser") else { return false }
+    command = [tool, "open", url.absoluteString]
   }
   return rex(head + command) != nil
 }
@@ -182,15 +210,15 @@ func forward(_ url: URL) {
     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-  process.arguments = previous.isEmpty ? [url.absoluteString] : ["-b", previous, url.absoluteString]
+  let browser = previous.isEmpty ? "Safari" : previous
+  process.arguments = ["-a", browser, url.absoluteString]
   try? process.run()
-  log("passed \(url.absoluteString) to \(previous.isEmpty ? "the system default" : previous)")
+  log("passed \(url.absoluteString) to \(browser)")
 }
 
 func handle(_ url: URL, fromRex: Bool) {
   guard url.scheme == "http" || url.scheme == "https" else { forward(url); return }
-  guard fromRex, let tool = findTool("terminal-browser") else { forward(url); return }
-  _ = tool
+  guard fromRex else { forward(url); return }
   guard let target = resolve(url) else {
     log("couldn't tell which session the click came from; passing \(url.absoluteString) on")
     forward(url)
