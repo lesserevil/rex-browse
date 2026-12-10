@@ -33,8 +33,10 @@ Google Chrome or Microsoft Edge installed. No WSL is used. Deployment copies
 `rex-browse-windows.cjs` to the Rex user's home directory and enables that Rex
 host label on the Mac. Re-run the command to update the Windows helper.
 
-HTTP(S) links open in a Rex split using a disposable headless Chromium profile
-on the Windows host, so Windows `localhost` URLs work as seen by that host.
+If the native Windows `terminal-browser` bundle is installed in
+`%LOCALAPPDATA%\terminal-browser`, RexBrowse uses it instead of the preview.
+Otherwise HTTP(S) links use a disposable headless Chromium profile on the
+Windows host. Both paths resolve Windows `localhost` URLs on the host.
 Click, scroll, type, or press Esc to close. This preview is not a Windows
 port of `terminal-browser`: it does not provide its tabs, persistent profile,
 or agent commands. If the pane can't start, RexBrowse opens the link in the

@@ -167,6 +167,11 @@ func openWindows(host: String, session: String, url: URL) -> Bool {
   let script = """
     $ErrorActionPreference = 'Stop'
     $url = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('\(encodedURL)'))
+    $native = Join-Path $env:LOCALAPPDATA 'terminal-browser/bin/terminal-browser.exe'
+    if (Test-Path -LiteralPath $native -PathType Leaf) {
+      & $native open $url
+      exit $LASTEXITCODE
+    }
     $node = Get-Command node.exe
     & $node.Source (Join-Path $env:USERPROFILE 'rex-browse-windows.cjs') $url
     exit $LASTEXITCODE
@@ -179,13 +184,21 @@ func openWindows(host: String, session: String, url: URL) -> Bool {
         let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         let block = (result["block_ids"] as? [String])?.first else { return false }
   let pane = ["-s", session, "-b", block]
-  let deadline = Date().addingTimeInterval(14)
+  let statusArgs = ["api", "call", "-s", session, "com.superlogical.terminal.program_status",
+                    "{\"block_id\":\"\(block)\",\"args\":{}}"]
+  let deadline = Date().addingTimeInterval(25)
   while Date() < deadline {
-    guard let capture = rex(remote + ["capture", "--trim"] + pane, timeout: "2s") else { break }
-    if String(decoding: capture, as: UTF8.self).contains("RexBrowse ready | Esc: close") { return true }
+    if let status = rex(remote + statusArgs, timeout: "4s"),
+       let result = try? JSONSerialization.jsonObject(with: status) as? [String: Any],
+       let records = result["records"] as? [[String: Any]],
+       records.contains(where: { $0["app"] as? String == "terminal-browser" && $0["id"] as? String == "browser" && $0["state"] as? String == "idle" }) {
+      return true
+    }
+    if let capture = rex(remote + ["capture", "--trim"] + pane, timeout: "4s"),
+       String(decoding: capture, as: UTF8.self).contains("RexBrowse ready | Esc: close") { return true }
     Thread.sleep(forTimeInterval: 0.25)
   }
-  _ = rex(remote + ["block", "close", "-s", session, block], timeout: "2s")
+  _ = rex(remote + ["block", "close", "-s", session, block], timeout: "5s")
   return false
 }
 
