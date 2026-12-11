@@ -31,6 +31,15 @@ rm -rf "$app" && cp -R build/RexBrowse.app "$app/"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 "$LSREG" -f "$app" 2>/dev/null || true
 
+# ------------------------------------------------------------------ rexotp
+
+# TOTP passthrough: secrets in the Keychain, codes filled into the
+# terminal-browser tab. Installed on PATH so it works from any pane.
+mkdir -p "$HOME/.local/bin"
+swiftc -O -swift-version 5 -target "$arch-apple-macos13" "$here/Sources/RexOtp.swift" \
+  -o "$HOME/.local/bin/rexotp"
+echo "rexotp installed to $HOME/.local/bin/rexotp (rexotp help)"
+
 # ------------------------------------------------------------------ default browser
 
 # The previous browser is recorded so uninstall can restore it. This comes

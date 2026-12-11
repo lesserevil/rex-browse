@@ -50,3 +50,54 @@ Windows home directory.
 
 `~/.rex-browse/log` records every click: who sent it, which session and
 host it resolved to, and where the pane opened.
+
+## TOTP passthrough (rexotp)
+
+Sites that need a one-time code from an authenticator app work in the
+terminal-browser pane too:
+
+```sh
+rexotp add github.com                  # paste the base32 secret or otpauth:// URI
+rexotp ls                              # labels with live codes
+rexotp fill                            # fill the open tab's code field
+rexotp fill --submit                   # ...and press Enter
+rexotp fill --label github.com         # override the hostname match
+```
+
+`fill` matches the secret by the tab's hostname, finds the code field —
+`autocomplete="one-time-code"` first, then heuristics on name, placeholder and
+input mode — and types the current code. Codes near a period boundary roll to
+the next value so what gets typed is still valid when you submit. Secrets live
+in the macOS Keychain; `~/.rex-browse/totp.json` holds only labels and
+parameters. The first fill asks macOS for Keychain access; "Always Allow"
+makes later fills silent.
+
+## Opening links in non-browser apps (handlers.json)
+
+RexBrowse routes a link to a native app instead of a terminal-browser pane
+when the host is listed in `~/.rex-browse/handlers.json`. Routing applies to
+clicks from any browser, not just Rex:
+
+```json
+{
+  "slack.com":        { "slack": { "team": "YOUR_WORKSPACE_ID" } },
+  "your-workspace.slack.com": { "slack": { "team": "YOUR_WORKSPACE_ID" } },
+  "app.slack.com":    { "slack": { "team": "YOUR_WORKSPACE_ID" } },
+  "zoom.us":          { "app": "Zoom" },
+  "example.com":      { "scheme": "myapp" },
+  "example.org":      { "command": "open -a mpv {url}" }
+}
+```
+
+- `slack` — rewrites `https://…/archives/C…/p…` permalinks into
+  `slack://channel?team=…&id=…&message=…` deep links (`p`-timestamps become
+  `seconds.microseconds`; `/client/TEAM/CHAN` paths and bare workspace links
+  map too). The Slack app accepts plain https URLs but silently ignores them,
+  so the rewrite is what makes it land on the right message. Find the team id
+  once in a browser at `app.slack.com/client/T…-or-E…/C…`. `C…` channels map
+  to `slack://channel`, `G…` group messages to `slack://group`.
+- `app` — `open -a <name> <url>`, for apps that accept https URLs.
+- `scheme` — rewrites `https://` to the given scheme and keeps host and path.
+- `command` — shell command with `{url}` substituted.
+
+Edit the file and clicks pick it up immediately; no restart needed.

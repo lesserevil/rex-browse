@@ -35,6 +35,101 @@ func findTool(_ name: String) -> String? {
   return nil
 }
 
+// ---------------------------------------------------------------- handler dispatch
+
+// handlers.json maps a host to a non-browser destination for its links:
+//
+//   { "your-workspace.slack.com": { "slack": { "team": "YOUR_WORKSPACE_ID" } },
+//     "zoom.us":          { "app": "Zoom" },
+//     "example.com":      { "command": "open -a mpv {url}" } }
+//
+// "slack" rewrites permalink forms into slack:// deep links (the app accepts
+// the https URL but ignores it); "app" opens the URL in a named application;
+// "command" runs a shell command with {url} substituted.
+struct SlackHandler: Codable { var team: String }
+struct Handler: Codable {
+  var app: String?
+  var scheme: String?
+  var slack: SlackHandler?
+  var command: String?
+}
+
+func loadHandlers() -> [String: Handler] {
+  let path = dir + "/handlers.json"
+  guard let data = FileManager.default.contents(atPath: path) else { return [:] }
+  do { return try JSONDecoder().decode([String: Handler].self, from: data) }
+  catch { log("handlers.json is invalid: \(error.localizedDescription)"); return [:] }
+}
+
+func handler(for host: String, in handlers: [String: Handler]) -> Handler? {
+  let host = host.lowercased()
+  for (key, handler) in handlers {
+    if key.hasPrefix("*.") {
+      let domain = String(key.dropFirst(2)).lowercased()
+      if host == domain || host.hasSuffix("." + domain) { return handler }
+    } else if host == key.lowercased() {
+      return handler
+    }
+  }
+  return nil
+}
+
+// https://*.slack.com/archives/C123/p1700000000123456 —
+// the p-timestamp is epoch-microseconds, so the deep-link message id is
+// seconds . last-six-digits. /client/TEAM/CHAN[/ts] paths from app.slack.com
+// map the same way; anything else just focuses the workspace.
+func slackDeepLink(_ url: URL, team: String) -> URL? {
+  let parts = url.path.split(separator: "/").map(String.init)
+  if parts.count >= 2, parts[0] == "archives" {
+    let channel = parts[1]
+    var query = "team=\(team)&id=\(channel)"
+    if parts.count >= 3 {
+      var message = parts[2]
+      if message.hasPrefix("p") { message.removeFirst() }
+      if message.count > 6 {
+        let split = message.index(message.endIndex, offsetBy: -6)
+        message = "\(message[..<split]).\(message[split...])"
+      }
+      query += "&message=\(message)"
+    }
+    let kind = channel.hasPrefix("G") ? "group" : "channel"
+    return URL(string: "slack://\(kind)?\(query)")
+  }
+  if parts.count >= 3, parts[0] == "client" {
+    var query = "team=\(parts[1])&id=\(parts[2])"
+    if parts.count >= 4, parts[3].contains(".") { query += "&message=\(parts[3])" }
+    return URL(string: "slack://channel?\(query)")
+  }
+  return URL(string: "slack://open?team=\(team)")
+}
+
+// Returns true when the URL went to a non-browser handler.
+func dispatch(_ url: URL) -> Bool {
+  guard let host = url.host, let handler = handler(for: host, in: loadHandlers()) else { return false }
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+  if let team = handler.slack?.team {
+    guard let deep = slackDeepLink(url, team: team) else { return false }
+    process.arguments = [deep.absoluteString]
+    log("dispatched \(url.absoluteString) to Slack as \(deep.absoluteString)")
+  } else if let app = handler.app {
+    process.arguments = ["-a", app, url.absoluteString]
+    log("dispatched \(url.absoluteString) to \(app)")
+  } else if let scheme = handler.scheme {
+    var rewritten = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    rewritten?.scheme = scheme
+    guard let rewritten, let target = rewritten.url else { return false }
+    process.arguments = [target.absoluteString]
+    log("dispatched \(url.absoluteString) to \(scheme)://")
+  } else if let command = handler.command, command.contains("{url}") {
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", command, "sh", url.absoluteString]
+    log("dispatched \(url.absoluteString) through command")
+  } else { return false }
+  do { try process.run() } catch { log("dispatch failed: \(error)"); return false }
+  return true
+}
+
 func rex(_ args: [String], timeout: String? = nil) -> Data? {
   guard let bin = findTool("rex") else { return nil }
   let process = Process()
@@ -231,6 +326,7 @@ func forward(_ url: URL) {
 
 func handle(_ url: URL, fromRex: Bool) {
   guard url.scheme == "http" || url.scheme == "https" else { forward(url); return }
+  if dispatch(url) { return }  // hosts with their own app, in any browser
   guard fromRex else { forward(url); return }
   guard let target = resolve(url) else {
     log("couldn't tell which session the click came from; passing \(url.absoluteString) on")
