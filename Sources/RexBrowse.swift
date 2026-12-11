@@ -74,7 +74,7 @@ func handler(for host: String, in handlers: [String: Handler]) -> Handler? {
   return nil
 }
 
-// https://*.slack.com/archives/C123/p1700000000123456 —
+// https://your-workspace.slack.com/archives/C123/p1700000000123456 —
 // the p-timestamp is epoch-microseconds, so the deep-link message id is
 // seconds . last-six-digits. /client/TEAM/CHAN[/ts] paths from app.slack.com
 // map the same way; anything else just focuses the workspace.

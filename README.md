@@ -80,9 +80,7 @@ clicks from any browser, not just Rex:
 
 ```json
 {
-  "slack.com":        { "slack": { "team": "YOUR_WORKSPACE_ID" } },
   "your-workspace.slack.com": { "slack": { "team": "YOUR_WORKSPACE_ID" } },
-  "app.slack.com":    { "slack": { "team": "YOUR_WORKSPACE_ID" } },
   "zoom.us":          { "app": "Zoom" },
   "example.com":      { "scheme": "myapp" },
   "example.org":      { "command": "open -a mpv {url}" }
@@ -100,4 +98,6 @@ clicks from any browser, not just Rex:
 - `scheme` — rewrites `https://` to the given scheme and keeps host and path.
 - `command` — shell command with `{url}` substituted.
 
-Edit the file and clicks pick it up immediately; no restart needed.
+Replace `your-workspace.slack.com` and `YOUR_WORKSPACE_ID` with your own
+values in the local config. Edit the file and clicks pick it up immediately;
+no restart needed.
